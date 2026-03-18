@@ -1,0 +1,58 @@
+import pandas as pd
+import requests
+from flask import Flask, jsonify
+from flask_cors import CORS
+import ta
+import threading
+import time
+
+app = Flask(__name__)
+CORS(app)  # تفعيل CORS لتسمح للواجهة بجلب البيانات
+
+SIGNALS = []
+
+# ===== جلب البيانات اللحظية =====
+def get_live_prices(symbol="BTCUSDT", limit=100):
+    url = f"https://api.binance.com/api/v3/klines?symbol={symbol}&interval=1m&limit={limit}"
+    data = requests.get(url).json()
+    df = pd.DataFrame(data, columns=[
+        "open_time","open","high","low","close","volume",
+        "close_time","quote_asset_volume","trades",
+        "taker_buy_base","taker_buy_quote","ignore"])
+    
+    df['open'] = df['open'].astype(float)
+    df['high'] = df['high'].astype(float)
+    df['low'] = df['low'].astype(float)
+    df['close'] = df['close'].astype(float)
+    return df
+
+# ===== توليد الإشارات =====
+def generate_signals():
+    global SIGNALS
+    while True:
+        df = get_live_prices()
+        df['ema_short'] = df['close'].ewm(span=5).mean()
+        df['ema_long'] = df['close'].ewm(span=20).mean()
+        df['rsi'] = ta.momentum.RSIIndicator(df['close'], window=14).rsi()
+        new_signals = []
+
+        for i in range(20, len(df)):
+            c = df.iloc[i]
+            if c['ema_short'] > c['ema_long'] and c['rsi'] > 55:
+                new_signals.append({"time": df.index[i], "signal":"BUY"})
+            elif c['ema_short'] < c['ema_long'] and c['rsi'] < 45:
+                new_signals.append({"time": df.index[i], "signal":"SELL"})
+        if new_signals:
+            SIGNALS = new_signals[-5:]  # آخر 5 إشارات
+        time.sleep(60)
+
+# ===== API لإرسال الإشارات للواجهة =====
+@app.route("/signals")
+def get_signals():
+    return jsonify(SIGNALS)
+
+# ===== تشغيل البوت في الخلفية =====
+threading.Thread(target=generate_signals).start()
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000)
